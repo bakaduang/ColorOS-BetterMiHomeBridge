@@ -35,6 +35,27 @@ final class DeviceSpacePolicy {
         return result;
     }
 
+    /** How the control-centre Device Space row (1 slot at 2x1, 3 at 4x1, 7 at 4x2) is shared with OPPO's devices. */
+    static final String PANEL_MIHOME_FIRST = "mihome_first", PANEL_NATIVE_FIRST = "native_first",
+            PANEL_ALTERNATE = "alternate", PANEL_NATIVE_ONLY = "native_only";
+
+    /**
+     * Orders the control-centre row before the host trims it to its slot count. Every mode keeps unreachable
+     * devices behind reachable ones; unknown modes behave like the original MiHome-first layout.
+     */
+    static <T> List<T> panel(List<T> original, List<T> mihome, Function<T, String> id, Function<T, Integer> state, String mode) {
+        List<T> ours = PANEL_NATIVE_ONLY.equals(mode) ? List.of() : mihome;
+        if (!PANEL_ALTERNATE.equals(mode)) return reachableFirst(merge(original, ours, id, !PANEL_NATIVE_FIRST.equals(mode)), state);
+        List<T> nativeRow = reachableFirst(merge(original, List.of(), id, false), state);
+        List<T> ourRow = reachableFirst(merge(List.of(), ours, id, true), state);
+        List<T> mixed = new ArrayList<>(nativeRow.size() + ourRow.size());
+        for (int i = 0; i < Math.max(nativeRow.size(), ourRow.size()); i++) {
+            if (i < nativeRow.size()) mixed.add(nativeRow.get(i));
+            if (i < ourRow.size()) mixed.add(ourRow.get(i));
+        }
+        return reachableFirst(mixed, state);
+    }
+
     static boolean canAct(boolean enabled, boolean visible, boolean locked,
                           boolean currentUser, boolean ready, boolean pending) {
         return enabled && visible && !locked && currentUser && ready && !pending;

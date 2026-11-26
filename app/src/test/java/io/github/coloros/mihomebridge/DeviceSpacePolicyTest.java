@@ -32,6 +32,33 @@ public class DeviceSpacePolicyTest {
                 List.of("coloros_mihome:fresh"), x -> x, false);
         assertEquals(List.of("headset", "coloros_mihome:fresh"), merged);
     }
+    private static List<String> panel(String mode, List<String> unavailable) {
+        return DeviceSpacePolicy.panel(List.of("scooter", "watch", "laptop", "coloros_mihome:stale"),
+                List.of("coloros_mihome:dryer", "coloros_mihome:heater", "coloros_mihome:speaker"), x -> x,
+                x -> unavailable.contains(x) ? DeviceSpacePolicy.STATE_UNAVAILABLE : 1, mode);
+    }
+    @Test public void controlCentreKeepsMiHomeFirstByDefault() {
+        List<String> expected = List.of("coloros_mihome:dryer", "coloros_mihome:heater", "coloros_mihome:speaker", "scooter", "watch", "laptop");
+        assertEquals(expected, panel(DeviceSpacePolicy.PANEL_MIHOME_FIRST, List.of()));
+        assertEquals(expected, panel("unknown", List.of()));
+        assertEquals(expected, panel(null, List.of()));
+    }
+    @Test public void controlCentreCanGiveOppoDevicesTheFirstSlots() {
+        assertEquals(List.of("scooter", "watch", "laptop", "coloros_mihome:dryer", "coloros_mihome:heater", "coloros_mihome:speaker"),
+                panel(DeviceSpacePolicy.PANEL_NATIVE_FIRST, List.of()));
+    }
+    @Test public void alternatingShowsBothKindsInThreeSlots() {
+        List<String> row = panel(DeviceSpacePolicy.PANEL_ALTERNATE, List.of());
+        assertEquals(List.of("scooter", "coloros_mihome:dryer", "watch", "coloros_mihome:heater", "laptop", "coloros_mihome:speaker"), row);
+        assertEquals(List.of("scooter", "coloros_mihome:dryer", "watch"), row.subList(0, 3));
+    }
+    @Test public void alternatingStillPushesUnreachableDevicesBack() {
+        assertEquals(List.of("watch", "coloros_mihome:heater", "laptop", "coloros_mihome:speaker", "scooter", "coloros_mihome:dryer"),
+                panel(DeviceSpacePolicy.PANEL_ALTERNATE, List.of("scooter", "coloros_mihome:dryer")));
+    }
+    @Test public void nativeOnlyRemovesEveryInjectedCard() {
+        assertEquals(List.of("scooter", "watch", "laptop"), panel(DeviceSpacePolicy.PANEL_NATIVE_ONLY, List.of()));
+    }
     @Test public void onlyReadyUnlockedCurrentUserCanAct() {
         assertTrue(DeviceSpacePolicy.canAct(true, true, false, true, true, false));
         assertFalse(DeviceSpacePolicy.canAct(false, true, false, true, true, false));

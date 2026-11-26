@@ -67,13 +67,15 @@ public final class BridgeModule extends XposedModule {
             }
             if (pkg.equals(BridgeContract.MIHOME)) {
                 try { installMiHome(loader); } catch (Throwable error) { failure("MiHome provider hook skipped", error); }
+                try { MiHomeCardRelay.install(this, loader, this::failure); } catch (Throwable error) { failure("MiHome card relay skipped", error); }
             }
             else {
                 try { captureControls(loader); } catch (Throwable error) { failure("Controls component not available", error); }
                 runtime = new MiHomeRuntime(this, this::enabled, () -> controlsComponent.get(), () -> preferences, this::failure);
                 try { runtime.install(loader); }
                 catch (Throwable error) { failure("MiHome backend is not compatible", error); }
-                nativeSpace = new NativeDeviceSpace(this, this::enabled, () -> !BridgeContract.TAP_DETAILS.equals(tapBehavior()), runtime, this::failure);
+                nativeSpace = new NativeDeviceSpace(this, this::enabled, () -> !BridgeContract.TAP_DETAILS.equals(tapBehavior()),
+                        this::panelTapOpensCard, this::panelMix, runtime, this::failure);
                 try { nativeSpace.install(loader); }
                 catch (Throwable error) { failure("Native Device Space is not compatible", error); }
             }
@@ -100,6 +102,14 @@ public final class BridgeModule extends XposedModule {
     private String tapBehavior() {
         try { return preferences == null ? BridgeContract.TAP_QUICK : preferences.getString(BridgeContract.TAP, BridgeContract.TAP_QUICK); }
         catch (RuntimeException error) { return BridgeContract.TAP_QUICK; }
+    }
+    private String panelMix() {
+        try { return preferences == null ? DeviceSpacePolicy.PANEL_MIHOME_FIRST : preferences.getString(BridgeContract.PANEL_MIX, DeviceSpacePolicy.PANEL_MIHOME_FIRST); }
+        catch (RuntimeException error) { return DeviceSpacePolicy.PANEL_MIHOME_FIRST; }
+    }
+    private boolean panelTapOpensCard() {
+        try { return preferences != null && BridgeContract.PANEL_CARD_TAP.equals(preferences.getString(BridgeContract.PANEL_CARD, BridgeContract.PANEL_CARD_LONG)); }
+        catch (RuntimeException error) { return false; }
     }
     private boolean enabled() {
         try {

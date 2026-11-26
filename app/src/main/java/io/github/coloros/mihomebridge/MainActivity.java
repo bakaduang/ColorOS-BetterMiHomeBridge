@@ -34,8 +34,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView frameworkState, providerState, systemState, nativeState, centerState, connectionState, message;
-    private Switch enabledSwitch, placementSwitch;
-    private Spinner tapChoice;
+    private Switch enabledSwitch, placementSwitch, panelCardSwitch;
+    private Spinner tapChoice, panelMixChoice;
+    private static final String[] PANEL_MIX_VALUES = {DeviceSpacePolicy.PANEL_MIHOME_FIRST, DeviceSpacePolicy.PANEL_NATIVE_FIRST,
+            DeviceSpacePolicy.PANEL_ALTERNATE, DeviceSpacePolicy.PANEL_NATIVE_ONLY};
     private boolean bindingSwitch;
     private boolean openingManagement, resumed;
     private long managementDeadline;
@@ -91,9 +93,25 @@ public final class MainActivity extends Activity {
         heading(body, "显示与交互");
         LinearLayout placement = card(body);
         placementSwitch = switchRow(placement, "主列表米家设备排在原生设备之前",
-                "仅影响设备空间主列表，默认保持 OPPO 原有设备在前。控制中心的设备空间只有 1～3 个卡位，米家卡片始终排在最前以保证可见。");
+                "仅影响设备空间主列表，默认保持 OPPO 原有设备在前。控制中心那一排由下方「控制中心卡位分配」决定。");
         placementSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (!bindingSwitch) savePlacement(checked);
+        });
+        divider(placement);
+        LinearLayout mixOptions = column();
+        mixOptions.setPadding(dp(18), dp(12), dp(18), dp(12));
+        text(mixOptions, "控制中心卡位分配", 16, false, false);
+        text(mixOptions, "控制中心的设备空间只有 1～7 个卡位（2×1 为 1 个，4×1 为 3 个，4×2 为 7 个），放不下的设备仍可在设备空间主列表中查看。离线设备始终排在后面。", 13, false, true);
+        panelMixChoice = new Spinner(this);
+        ArrayAdapter<String> mixes = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"米家设备优先", "OPPO 原有设备优先，米家用剩余卡位", "原有设备与米家交替排列", "只显示 OPPO 原有设备"});
+        mixes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item); panelMixChoice.setAdapter(mixes);
+        mixOptions.addView(panelMixChoice, new LinearLayout.LayoutParams(-1, -2)); placement.addView(mixOptions);
+        panelMixChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (!bindingSwitch) saveChoice(BridgeContract.PANEL_MIX, PANEL_MIX_VALUES[position], DeviceSpacePolicy.PANEL_MIHOME_FIRST);
+            }
         });
         divider(placement);
         LinearLayout tapOptions = column();
@@ -102,12 +120,18 @@ public final class MainActivity extends Activity {
         text(tapOptions, "右上角电源按钮始终直接开关，长按始终打开米家详情。", 13, false, true);
         tapChoice = new Spinner(this);
         ArrayAdapter<String> choices = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
-                new String[]{"快捷控制（开关、调光、调温或场景）", "直接开关，其他设备显示快捷控制", "打开米家详情"});
+                new String[]{"米家卡片（调温、模式、位置等，与小米控制中心相同）", "直接开关，其他设备显示米家卡片", "打开米家详情"});
         choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item); tapChoice.setAdapter(choices);
         tapOptions.addView(tapChoice, new LinearLayout.LayoutParams(-1, -2)); placement.addView(tapOptions);
         tapChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onNothingSelected(AdapterView<?> parent) { }
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) { if (!bindingSwitch) saveTapChoice(position); }
+        });
+        divider(placement);
+        panelCardSwitch = switchRow(placement, "控制中心小卡片：点击打开米家卡片",
+                "关闭时点击开关、长按打开米家卡片；开启时点击打开米家卡片、长按打开米家详情。场景始终点击执行，锁屏时需先解锁。");
+        panelCardSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (!bindingSwitch) saveOption(BridgeContract.PANEL_CARD, checked ? BridgeContract.PANEL_CARD_TAP : BridgeContract.PANEL_CARD_LONG, panelCardSwitch, checked);
         });
 
         heading(body, "首次连接");
@@ -135,7 +159,7 @@ public final class MainActivity extends Activity {
         divider(setup);
         action(setup, "选择设备，打开完整面板", "在完整面板里挑选要显示的设备与手动场景。", () ->
                 request(BridgeContract.SYSTEMUI, BridgeContract.OPEN, (ok, result) -> { if (!ok) showResult(result); }));
-        note(body, "控制中心小卡片：点击开关，长按详情。设备空间大卡片：点击显示快捷控制，可选择直接开关或米家详情；可用控件由米家提供的能力决定。");
+        note(body, "控制中心小卡片：默认点击开关、长按打开米家原生卡片，可改为点击打开。设备空间大卡片：点击显示米家原生卡片（与小米控制中心相同），可选择直接开关或米家详情；米家卡片不可用时改用简易快捷控制。");
         note(body, "若一直停在连接中，请在米家的耗电管理中选择「完全允许后台行为」，再打开一次米家。");
 
         heading(body, "管理与恢复");
@@ -179,22 +203,25 @@ public final class MainActivity extends Activity {
         try {
             if (service == null) {
                 frameworkState.setText("LSPosed · 尚未连接，请先启用模块");
-                enabledSwitch.setEnabled(false); placementSwitch.setEnabled(false); tapChoice.setEnabled(false);
+                enabledSwitch.setEnabled(false); placementSwitch.setEnabled(false); panelCardSwitch.setEnabled(false); tapChoice.setEnabled(false); panelMixChoice.setEnabled(false);
             } else {
                 List<String> scope = service.getScope();
                 boolean complete = scope.contains(BridgeContract.MIHOME) && scope.contains(BridgeContract.SYSTEMUI)
                         && scope.contains(BridgeContract.MYDEVICES);
                 frameworkState.setText(service.getFrameworkName() + " · " + (complete ? "作用域已配置" : "请勾选米家、系统界面和设备空间"));
-                enabledSwitch.setEnabled(true); placementSwitch.setEnabled(true); tapChoice.setEnabled(true);
+                enabledSwitch.setEnabled(true); placementSwitch.setEnabled(true); panelCardSwitch.setEnabled(true); tapChoice.setEnabled(true); panelMixChoice.setEnabled(true);
                 var displayPrefs = service.getRemotePreferences(BridgeContract.PREFS);
                 placementSwitch.setChecked(BridgeContract.PREPEND.equals(displayPrefs.getString(BridgeContract.PLACEMENT, BridgeContract.APPEND)));
+                panelCardSwitch.setChecked(BridgeContract.PANEL_CARD_TAP.equals(displayPrefs.getString(BridgeContract.PANEL_CARD, BridgeContract.PANEL_CARD_LONG)));
+                panelMixChoice.setSelection(Math.max(0, java.util.Arrays.asList(PANEL_MIX_VALUES).indexOf(
+                        displayPrefs.getString(BridgeContract.PANEL_MIX, DeviceSpacePolicy.PANEL_MIHOME_FIRST))));
                 String tap = displayPrefs.getString(BridgeContract.TAP, BridgeContract.TAP_QUICK);
                 tapChoice.setSelection(BridgeContract.TAP_TOGGLE.equals(tap) ? 1 : BridgeContract.TAP_DETAILS.equals(tap) ? 2 : 0);
                 enabledSwitch.setChecked(service.getRemotePreferences(BridgeContract.PREFS).getBoolean(BridgeContract.ENABLED, true));
             }
         } catch (RuntimeException e) {
             frameworkState.setText("LSPosed · 连接暂不可用");
-            enabledSwitch.setEnabled(false); placementSwitch.setEnabled(false); tapChoice.setEnabled(false);
+            enabledSwitch.setEnabled(false); placementSwitch.setEnabled(false); panelCardSwitch.setEnabled(false); tapChoice.setEnabled(false); panelMixChoice.setEnabled(false);
         } finally { bindingSwitch = false; }
         try {
             var pm = getPackageManager();
@@ -335,6 +362,18 @@ public final class MainActivity extends Activity {
             String value = position == 1 ? BridgeContract.TAP_TOGGLE : position == 2 ? BridgeContract.TAP_DETAILS : BridgeContract.TAP_QUICK;
             if (value.equals(prefs.getString(BridgeContract.TAP, BridgeContract.TAP_QUICK))) return;
             if (!prefs.edit().putString(BridgeContract.TAP, value).putLong(BridgeContract.REVISION, Math.addExact(prefs.getLong(BridgeContract.REVISION, 0), 1)).commit())
+                throw new IllegalStateException("设置保存失败，请重试");
+            request(BridgeContract.SYSTEMUI, BridgeContract.SYNC, (ok, data) -> { if (!ok) showResult(data); });
+        } catch (RuntimeException error) { showMessage(error.getMessage()); refresh(); }
+    }
+
+    /** Persists a drop-down option and asks SystemUI to re-publish with it. */
+    private void saveChoice(String key, String value, String fallback) {
+        try {
+            var service = BridgeApplication.framework; if (service == null) return;
+            var prefs = service.getRemotePreferences(BridgeContract.PREFS);
+            if (value.equals(prefs.getString(key, fallback))) return;
+            if (!prefs.edit().putString(key, value).putLong(BridgeContract.REVISION, Math.addExact(prefs.getLong(BridgeContract.REVISION, 0), 1)).commit())
                 throw new IllegalStateException("设置保存失败，请重试");
             request(BridgeContract.SYSTEMUI, BridgeContract.SYNC, (ok, data) -> { if (!ok) showResult(data); });
         } catch (RuntimeException error) { showMessage(error.getMessage()); refresh(); }

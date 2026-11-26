@@ -6,6 +6,7 @@ import android.app.KeyguardManager;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.os.Bundle;
 import android.os.Handler;
@@ -113,6 +114,20 @@ final class MiHomeSession {
         PendingIntent intent = control.getAppIntent();
         return BridgeContract.MIHOME.equals(intent.getCreatorPackage()) && intent.getCreatorUid() / 100000 == userId ? intent : null;
     }
+    /** Null when MiHome's native card may open over the shade for this control, otherwise what to tell the user. */
+    String cardRefusal(String id) {
+        if (!enabled.getAsBoolean() || context == null || !sameUser()) return "米家桥接尚未就绪";
+        if (locked()) return "请先解锁手机";
+        if (!favorites.containsKey(id)) return "该设备不在米家已选列表中";
+        return null;
+    }
+    /** Starts a MiHome page the native card asked for and gets the shade out of its way. */
+    void launch(Intent intent) {
+        if (context == null || locked() || !sameUser()) { toast("请先解锁手机"); return; }
+        context.startActivity(new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        collapsePanel();
+    }
+    void notice(String text) { toast(text); }
     void setVisible(boolean value) {
         main.post(() -> {
             if (visible == value) return;

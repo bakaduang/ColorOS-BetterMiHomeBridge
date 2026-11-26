@@ -80,7 +80,8 @@ TARGETS = {
         "Lcom/oplus/mydevices/domain/entities/cards/DeviceCardDisplayState$Companion;": [
             r"fromDeviceData\(Lcom/oplus/mydevices/domain/entities/device/DeviceType;ZLcom/oplus/mydevices/domain/entities/device/ConnectState;Z\)Lcom/oplus/mydevices/domain/entities/cards/DeviceCardDisplayState;",
         ],
-        "Laa/un;": [r"h\(Lcom/oplus/mydevices/domain/entities/cards/QuickCardDeviceData;\)V"],
+        # Obfuscated top-level classes are renumbered between builds (aa.un -> aa.vn in 17.25.15); see ALIASES.
+        "@card": [r"[^(]+\(Lcom/oplus/mydevices/domain/entities/cards/QuickCardDeviceData;\)V"],
         "Lcom/oplus/mydevices/quickapp/homecard/view/IndicatorButtonView;": [
             r"k\(Lcom/oplus/mydevices/domain/entities/cards/CastStatus;Z\)V",
             r"setDeviceType\(Lcom/oplus/mydevices/domain/entities/device/DeviceType;\)V",
@@ -94,7 +95,7 @@ TARGETS = {
         "Lcom/oplus/mydevices/deviceui/devicecard/c$c;": [
             r"<init>\(Lcom/oplus/mydevices/deviceui/devicecard/HomeSection;Ljava/lang/String;\)V",
         ],
-        "Laa/Ln;": [r"d\(Ljava/lang/String;Ljava/lang/String;Lcom/oplus/mydevices/domain/entities/device/DeviceType;Ljava/lang/Integer;\)V", r"b\(\)V"],
+        "@icon": [r"[^(]+\(Ljava/lang/String;Ljava/lang/String;Lcom/oplus/mydevices/domain/entities/device/DeviceType;Ljava/lang/Integer;\)V", r"[^(<]+\(\)V"],
         "Lcom/oplus/mydevices/deviceui/devicecard/view/homecard/HomeCardView;": [
             r"u\(Lcom/oplus/mydevices/domain/entities/cards/QuickCardDeviceData;\)V",
             r"dispatchTouchEvent\(Landroid/view/MotionEvent;\)Z",
@@ -108,6 +109,13 @@ TARGETS = {
         ],
         "Lcom/xiaomi/smarthome/controls/MiControlsProviderService;": [r"createPublisherForAllAvailable\(\)Ljava/util/concurrent/Flow\$Publisher;"],
         "Lcom/xiaomi/smarthome/controls/MiControlsProviderService$2;": [r"onReadyRequest\(J\)V"],
+        # Native control-center card (MiLink card-frame protocol), hosted by MiHomeCardHost / MiHomeCardRelay.
+        "Lcom/milink/cardframelibrary/common/AbsMLService;": [r"getMClient\(\)Landroid/os/Messenger;"],
+        "Lcom/milink/cardframelibrary/provider/AbsMLCardViewProviderService;": [r"onCreateViewRequest\(Landroid/os/Message;\)V"],
+        "Lcom/xiaomi/smarthome/fusion/MiJiaControlViewHostService;": [
+            r"onCreateViewByDeviceInfo\(Lcom/miui/circulate/device/api/DeviceInfo;I\)V",
+            r"hideCard\(IZZ\)V", r"startPlugin\(Ljava/lang/String;I\)V", r"[^(<]+\(ILandroid/content/Intent;\)V",
+        ],
     },
     "systemui": {
         "Lcom/android/systemui/controls/dagger/ControlsComponent;": [
@@ -177,20 +185,52 @@ TARGETS = {
 }
 
 
+QUICK_CARD = "Lcom/oplus/mydevices/domain/entities/cards/QuickCardDeviceData;"
+ICON_BIND = r"[^(]+\(Ljava/lang/String;Ljava/lang/String;Lcom/oplus/mydevices/domain/entities/device/DeviceType;Ljava/lang/Integer;\)V"
+
+
+def card_class(classes):
+    """HomeCardView(Context, factory): the factory's (Context, QuickCardDeviceData) builder returns the card view."""
+    found = set()
+    for constructor in classes.get("Lcom/oplus/mydevices/deviceui/devicecard/view/homecard/HomeCardView;", []):
+        factory = re.fullmatch(r"<init>\(Landroid/content/Context;(L[^;]+;)\)V", constructor)
+        for method in classes.get(factory.group(1), []) if factory else []:
+            built = re.fullmatch(r"[^(]+\(Landroid/content/Context;" + re.escape(QUICK_CARD) + r"\)(L[^;]+;)", method)
+            if built and built.group(1) != "Landroid/view/View;":
+                found.add(built.group(1))
+    return found.pop() if len(found) == 1 else None
+
+
+def icon_class(classes):
+    """The only class that binds (uri, fallback, DeviceType, tint) into the card icon."""
+    found = [name for name, methods in classes.items() if any(re.fullmatch(ICON_BIND, m) for m in methods)]
+    return found[0] if len(found) == 1 else None
+
+
+# Mirrors the runtime lookup in NativeDeviceCenter, which resolves these classes by shape instead of by name.
+ALIASES = {"mydevices": {"@card": card_class, "@icon": icon_class}}
+
+
 def inspect(path, kind):
     found = {}
+    aliases = ALIASES.get(kind, {})
     with zipfile.ZipFile(path) as apk:
         for entry in apk.namelist():
             if not re.fullmatch(r"classes\d*\.dex", entry):
                 continue
             for name, methods in dex_classes(apk.read(entry)):
-                if name in TARGETS[kind]:
-                    found[name] = {"dex": entry, "methods": methods}
+                if aliases or name in TARGETS[kind]:
+                    found[name] = methods
+    resolved = {alias: resolve(found) for alias, resolve in aliases.items()}
     checks = []
     for name, signatures in TARGETS[kind].items():
+        actual = resolved.get(name, name)
         for expected in signatures:
-            matches = [m for m in found.get(name, {}).get("methods", []) if re.fullmatch(expected, m)]
-            checks.append({"class": name, "expected": expected, "matched": matches, "ok": bool(matches)})
+            matches = [m for m in found.get(actual, []) if re.fullmatch(expected, m)] if actual else []
+            check = {"class": actual or name, "expected": expected, "matched": matches, "ok": bool(matches)}
+            if name in aliases:
+                check["alias"] = name
+            checks.append(check)
     with path.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
     return {"file": path.name, "bytes": path.stat().st_size,

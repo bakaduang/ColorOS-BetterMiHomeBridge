@@ -3,6 +3,8 @@
 宿主契约已经用字节码取证确认，结论见 [host-panel-contract.md](host-panel-contract.md)。
 下面只留**还有可能做成**的事，被证据否掉的直接写进「已排除」，免得反复猜。
 
+0.6.0 的米家原生卡片与小爱音箱播放切换的进度和待办见 [status-20261127.md](status-20261127.md)。
+
 ## 已做（0.5.0，包含 0.4.1）
 
 - 状态文字旁的原生警告图标：`DeviceStatus.eventMessageType` 置 `2` 时宿主画 `drawable/icon_warning`。

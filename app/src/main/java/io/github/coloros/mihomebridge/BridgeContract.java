@@ -31,6 +31,11 @@ final class BridgeContract {
     /** What a tap on a Device Space card does. */
     static final String TAP = "tap";
     static final String TAP_QUICK = "quick", TAP_TOGGLE = "toggle", TAP_DETAILS = "details";
+    /** How a control-center (shade) card opens MiHome's native card: long press (default, tap toggles) or tap. */
+    static final String PANEL_CARD = "panel_card";
+    static final String PANEL_CARD_LONG = "long_press", PANEL_CARD_TAP = "tap";
+    /** How the control-center Device Space row is shared with OPPO's devices; values in DeviceSpacePolicy.PANEL_*. */
+    static final String PANEL_MIX = "panel_mix";
     static final String STATUS = "status", ADD = "add", OPEN = "open", RESTORE = "restore";
     static final String SYNC = "sync";
     private BridgeContract() {}

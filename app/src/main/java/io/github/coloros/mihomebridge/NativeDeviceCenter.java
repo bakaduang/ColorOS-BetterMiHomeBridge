@@ -28,9 +28,12 @@ import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Member;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,6 +48,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Native MyDevices list, room headers and power controls with an authenticated push subscription. */
@@ -91,6 +95,7 @@ final class NativeDeviceCenter {
         String instance = "", phase = "connecting";
         Runnable heartbeat, reconnect, refresh, ack;
         CenterControlDialog controls;
+        MiHomeCardHost card;
         Page(Activity activity) { this.activity = new WeakReference<>(activity); }
     }
     NativeDeviceCenter(XposedModule module, BooleanSupplier enabled, BooleanSupplier prepend, Supplier<String> tapBehavior, BiConsumer<String, Throwable> failure) {
@@ -116,19 +121,25 @@ final class NativeDeviceCenter {
         other = HostReflect.enumValue(deviceType, "OTHER"); none = HostReflect.enumValue(abnormal, "NONE"); offlineRing = HostReflect.enumValue(ring, "OFFLINE");
         displayCompanion = displayType.getField("Companion").get(null);
         displayFactory = displayCompanion.getClass().getMethod("fromDeviceData", deviceType, boolean.class, connectType, boolean.class);
-        Class<?> card = Class.forName("aa.un", false, loader), outer = Class.forName("com.oplus.mydevices.deviceui.devicecard.view.homecard.HomeCardView", false, loader);
-        Method bind = card.getDeclaredMethod("h", dataType), outerBind = outer.getDeclaredMethod("u", dataType);
-        Method touch = outer.getDeclaredMethod("dispatchTouchEvent", MotionEvent.class);
-        nativeButton = card.getDeclaredField("k"); nativeButton.setAccessible(true);
-        nativeLight = card.getDeclaredField("l"); nativeLight.setAccessible(true);
+        Class<?> outer = Class.forName("com.oplus.mydevices.deviceui.devicecard.view.homecard.HomeCardView", false, loader);
         Class<?> indicator = Class.forName("com.oplus.mydevices.quickapp.homecard.view.IndicatorButtonView", false, loader);
+        Class<?> indicatorLight = Class.forName("com.oplus.mydevices.quickapp.homecard.view.IndicatorLightView", false, loader);
+        // The card view and its icon binder are top-level obfuscated classes that MyDevices renumbers between builds
+        // (17.25.10 aa.un / aa.Ln, 17.25.15 aa.vn / aa.Mn), so reach them by shape from HomeCardView's card factory.
+        Class<?> card = cardClass(outer, dataType);
+        Method bind = only(card.getDeclaredMethods(), m -> Modifier.isPublic(m.getModifiers()) && instance(m)
+                && m.getReturnType() == void.class && Arrays.equals(m.getParameterTypes(), new Class<?>[]{dataType}), "card bind of " + card.getName());
+        Method outerBind = outer.getDeclaredMethod("u", dataType);
+        Method touch = outer.getDeclaredMethod("dispatchTouchEvent", MotionEvent.class);
+        nativeButton = fieldOf(card, indicator); nativeLight = fieldOf(card, indicatorLight);
         castType = Class.forName(DOMAIN + "cards.CastStatus", false, loader);
         indicatorState = indicator.getDeclaredMethod("k", castType, boolean.class);
         indicatorType = indicator.getDeclaredMethod("setDeviceType", deviceType);
-        Class<?> icon = Class.forName("aa.Ln", false, loader);
-        Method iconBind = icon.getDeclaredMethod("d", String.class, String.class, deviceType, Integer.class), clearIcon = icon.getDeclaredMethod("b");
-        Field iconView = icon.getDeclaredField("a"); iconView.setAccessible(true);
-        if (iconView.getType() != ImageView.class) throw new NoSuchFieldException("Native icon view");
+        Class<?>[] iconArgs = {String.class, String.class, deviceType, Integer.class};
+        Class<?> icon = only(card.getDeclaredFields(), f -> f.getType().getClassLoader() == card.getClassLoader() && iconBinder(f.getType(), iconArgs) != null, "card icon of " + card.getName()).getType();
+        Method iconBind = iconBinder(icon, iconArgs);
+        Method clearIcon = only(icon.getDeclaredMethods(), m -> instance(m) && !m.isSynthetic() && m.getReturnType() == void.class && m.getParameterCount() == 0, "icon clear of " + icon.getName());
+        Field iconView = fieldOf(icon, ImageView.class);
         Class<?> adapter = Class.forName("com.oplus.mydevices.deviceui.devicecard.adapter.DeviceCardAdapter", false, loader);
         Method submit = adapter.getDeclaredMethod("J", List.class);
         Class<?> itemType = Class.forName("com.oplus.mydevices.deviceui.devicecard.c", false, loader);
@@ -224,6 +235,45 @@ final class NativeDeviceCenter {
             return result;
         });
     }
+    /** HomeCardView(Context, factory): the factory's (Context, QuickCardDeviceData) builder returns the concrete card view. */
+    private static Class<?> cardClass(Class<?> outer, Class<?> data) throws NoSuchMethodException {
+        List<Class<?>> found = new ArrayList<>();
+        for (Constructor<?> constructor : outer.getDeclaredConstructors()) {
+            Class<?>[] types = constructor.getParameterTypes();
+            if (types.length != 2 || types[0] != Context.class || types[1].getClassLoader() != outer.getClassLoader()) continue;
+            for (Method method : types[1].getDeclaredMethods()) {
+                Class<?> view = method.getReturnType();
+                if (instance(method) && view != View.class && View.class.isAssignableFrom(view) && view.getClassLoader() == outer.getClassLoader()
+                        && Arrays.equals(method.getParameterTypes(), new Class<?>[]{Context.class, data}) && !found.contains(view)) found.add(view);
+            }
+        }
+        if (found.size() != 1) throw new NoSuchMethodException("MyDevices card factory: " + found);
+        return found.get(0);
+    }
+    private static Method iconBinder(Class<?> type, Class<?>[] args) {
+        Method match = null;
+        for (Method method : type.getDeclaredMethods()) {
+            if (!instance(method) || method.getReturnType() != void.class || !Arrays.equals(method.getParameterTypes(), args)) continue;
+            if (match != null) return null;
+            match = method;
+        }
+        return match;
+    }
+    private static Field fieldOf(Class<?> owner, Class<?> type) throws ReflectiveOperationException {
+        Field field = only(owner.getDeclaredFields(), f -> !Modifier.isStatic(f.getModifiers()) && f.getType() == type, type.getSimpleName() + " in " + owner.getName());
+        field.setAccessible(true); return field;
+    }
+    private static <T extends Member> T only(T[] members, Predicate<T> shape, String what) throws ReflectiveOperationException {
+        T match = null;
+        for (T member : members) {
+            if (!shape.test(member)) continue;
+            if (match != null) throw new ReflectiveOperationException("Ambiguous " + what);
+            match = member;
+        }
+        if (match == null) throw new ReflectiveOperationException("Missing " + what);
+        return match;
+    }
+    private static boolean instance(Method method) { return !Modifier.isStatic(method.getModifiers()); }
     private List<Object> grouped(List<?> input) throws Exception {
         List<Object> output = new ArrayList<>(); Map<String, Object> own = new LinkedHashMap<>();
         for (Object item : input) {
@@ -301,7 +351,7 @@ final class NativeDeviceCenter {
         if (!page.running) return;
         Activity activity = page.activity.get(); if (activity != null) send(activity, page, BridgeContract.CENTER_CLOSE, null, null);
         page.running = false; page.subscribed = false; page.generation++; cancel(page); page.heartbeat = null; page.busy.clear();
-        if (page.controls != null) { page.controls.dismiss(); page.controls = null; }
+        closeOverlays(page);
         page.rows = page.rows.stream().map(CenterDevice::staleCopy).toList();
     }
     private void cancel(Page page) {
@@ -456,11 +506,27 @@ final class NativeDeviceCenter {
         String behavior = tapBehavior.get();
         if (BridgeContract.TAP_DETAILS.equals(behavior)) { details(page, id); return; }
         if (BridgeContract.TAP_TOGGLE.equals(behavior) && row.toggle() && row.ready()) { action(page, id, "toggle", !row.checked(), 0); return; }
-        if (!row.controllable() && !row.stale()) { details(page, id); return; }
         Activity activity = page.activity.get(); if (activity == null) return;
-        if (page.controls != null) page.controls.dismiss();
+        closeOverlays(page);
+        if (MiHomeCardHost.supports(id)) {
+            page.card = new MiHomeCardHost(activity, id, row.title(), row.room(), 0, activity::startActivity,
+                    () -> { page.card = null; quickControls(page, id); }, failure);
+            page.card.show();
+            return;
+        }
+        quickControls(page, id);
+    }
+    /** The module's own template controls: used for scenes and whenever MiHome's native card cannot be shown. */
+    private void quickControls(Page page, String id) {
+        if (!valid(page)) return; CenterDevice row = find(page, id); Activity activity = page.activity.get(); if (row == null || activity == null) return;
+        if (!row.controllable() && !row.stale()) { details(page, id); return; }
+        closeOverlays(page);
         page.controls = new CenterControlDialog(activity, () -> find(page, id), () -> page.busy.contains(id),
                 (kind, checked, number) -> action(page, id, kind, checked, number), () -> details(page, id), () -> retry(page), () -> management(page));
+    }
+    private static void closeOverlays(Page page) {
+        if (page.controls != null) { page.controls.dismiss(); page.controls = null; }
+        if (page.card != null) { MiHomeCardHost card = page.card; page.card = null; card.dismiss(); }
     }
     private void retry(Page page) {
         if (!valid(page)) return; page.retries.reset(); Activity activity = page.activity.get(); if (activity == null) return;

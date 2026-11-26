@@ -14,6 +14,7 @@ import android.graphics.drawable.Icon;
 import android.service.controls.Control;
 import android.service.controls.DeviceTypes;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.ImageView;
 import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Constructor;
@@ -32,9 +33,16 @@ import java.util.function.Supplier;
 /** Adapts Controls to the actual ColorOS Device Space SDK, without replacing its views. */
 final class NativeDeviceSpace {
     private static final String SDK = "com.oplus.deviceplugin.sdk.";
+    /** Hidden {@code TYPE_STATUS_BAR_SUB_PANEL}: SystemUI's own dialogs use it to sit above the expanded shade. */
+    private static final int STATUS_BAR_SUB_PANEL = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW + 17;
     private final XposedModule module;
     private final BooleanSupplier enabled;
     private final BooleanSupplier tapToggles;
+    /** Tap opens MiHome's native card (long press: MiHome details) instead of tap toggling and long press opening it. */
+    private final BooleanSupplier tapOpensCard;
+    /** {@link DeviceSpacePolicy#panel} mode for sharing the row with OPPO's own devices. */
+    private final Supplier<String> panelMix;
+    private MiHomeCardHost card;
     private final BiConsumer<String, Throwable> failure;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<Object, Object> listeners = new WeakHashMap<>();
@@ -50,9 +58,10 @@ final class NativeDeviceSpace {
     private volatile boolean installed;
     private volatile int boundCards;
 
-    NativeDeviceSpace(XposedModule module, BooleanSupplier enabled, BooleanSupplier tapToggles, MiHomeRuntime runtime, BiConsumer<String, Throwable> failure) {
+    NativeDeviceSpace(XposedModule module, BooleanSupplier enabled, BooleanSupplier tapToggles, BooleanSupplier tapOpensCard,
+                      Supplier<String> panelMix, MiHomeRuntime runtime, BiConsumer<String, Throwable> failure) {
         this.module = module; this.enabled = enabled; this.runtime = runtime; this.failure = failure;
-        this.tapToggles = tapToggles;
+        this.tapToggles = tapToggles; this.tapOpensCard = tapOpensCard; this.panelMix = panelMix;
         session = runtime.session;
         runtime.addListener(() -> { main.removeCallbacks(refresh); main.postDelayed(refresh, 60); });
     }
@@ -125,10 +134,16 @@ final class NativeDeviceSpace {
                     String controlId = id.substring(DeviceSpacePolicy.PREFIX.length());
                     view.setContentDescription(HostReflect.get(chain.getArg(0), "getName") + "，"
                             + HostReflect.get(HostReflect.get(chain.getArg(0), "getDeviceStatus"), "getMainStatus"));
-                    view.setOnClickListener(v -> { if (!editing()) session.click(controlId, !tapToggles.getAsBoolean()); });
+                    view.setOnClickListener(v -> {
+                        if (editing()) return;
+                        if (tapOpensCard.getAsBoolean() && MiHomeCardHost.supports(controlId)) openCard(v, controlId);
+                        else session.click(controlId, !tapToggles.getAsBoolean());
+                    });
                     view.setOnLongClickListener(v -> {
                         if (editing()) return false;
-                        session.click(controlId, true); return true;
+                        if (!tapOpensCard.getAsBoolean() && MiHomeCardHost.supports(controlId)) openCard(v, controlId);
+                        else session.click(controlId, true);
+                        return true;
                     });
                     boundCards++; lastBound = SystemClock.elapsedRealtime();
                 }
@@ -161,6 +176,20 @@ final class NativeDeviceSpace {
     }
 
     private void panelVisible(Object panel, boolean visible) { runtime.panelVisible(panel, visible); }
+
+    /** Shows MiHome's own card above the shade; MiHome details remain the fallback when it cannot. */
+    private void openCard(View anchor, String controlId) {
+        String refusal = session.cardRefusal(controlId);
+        if (refusal != null) { session.notice(refusal); return; }
+        MiHomeSession.Entry entry = null;
+        for (MiHomeSession.Entry candidate : runtime.entries()) if (candidate.id().equals(controlId)) { entry = candidate; break; }
+        if (entry == null) { session.click(controlId, true); return; }
+        if (card != null) card.dismiss();
+        card = new MiHomeCardHost(anchor.getContext(), controlId, entry.title(), entry.subtitle(),
+                STATUS_BAR_SUB_PANEL, session::launch,
+                () -> { card = null; session.click(controlId, true); }, failure);
+        card.show();
+    }
     void settingsChanged() { runtime.settingsChanged(); }
     void status(Bundle result) {
         result.putBoolean("native_space", installed);
@@ -182,13 +211,12 @@ final class NativeDeviceSpace {
         if ("PRIVACY".equals(oldState.toString())) return original;
         List<Object> additions = new ArrayList<>();
         for (MiHomeSession.Entry entry : entries) additions.add(card(entry));
-        List<Object> combined = DeviceSpacePolicy.merge(new ArrayList<>(existing), additions, item -> {
+        List<Object> combined = DeviceSpacePolicy.panel(new ArrayList<>(existing), additions, item -> {
             try { return (String) HostReflect.get(item, "getDeviceId"); }
             catch (Exception error) { throw new IllegalStateException(error); }
-        });
-        combined = DeviceSpacePolicy.reachableFirst(combined, item -> {
+        }, item -> {
             try { return (Integer) HostReflect.get(item, "getDeviceState"); } catch (Exception error) { return null; }
-        });
+        }, panelMix.get());
         return panelConstructor.newInstance(combined.isEmpty() ? oldState : HostReflect.enumValue(panelState, "DEVICE_LIST"), combined);
     }
 
