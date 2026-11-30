@@ -12,7 +12,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CERTIFICATE = 'e1631c0dcb618209c1e81f74c4b03a198a457314bb2141c3931d903d1cab84c0'
+# Release certificate of bakaduang/ColorOS-BetterMiHomeBridge since 0.8.6-preview (CN=ColorOS MiHome Bridge).
+CERTIFICATE = '462902169d5a955a11cffb91c9096c807e11d4881e10d0a7f9972291218ffac7'
 VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?')
 
 
@@ -126,8 +127,6 @@ def publish():
     if reference.returncode == 0 and reference.stdout.strip() != commit:
         raise RuntimeError('This version tag belongs to another commit; increment versionName and versionCode.')
     repo = os.environ['GITHUB_REPOSITORY']
-    if json.loads(command('gh', 'repo', 'view', repo, '--json', 'visibility'))['visibility'] != 'PRIVATE':
-        raise RuntimeError('This packaging workflow publishes only to the private project repository.')
     existing = subprocess.run(['gh', 'release', 'view', tag, '--repo', repo, '--json', 'url'],
                               cwd=ROOT, capture_output=True, text=True)
     if existing.returncode == 0:

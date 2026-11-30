@@ -49,6 +49,8 @@
 7. 要用小爱音箱播放时，在模块的「小米妙播」一栏点「授予本地网络与通知权限」，再点「允许后台持续投射」，为**本模块**开启「完全允许后台行为」。打开一次米家，让模块拿到同账号音箱的信息。
 
 > 不同签名的安装包不能互相覆盖安装。换用其他人构建的包时需要先卸载，再在 LSPosed 中重新启用并勾选作用域。
+>
+> 从 0.8.6-preview 起，Release 使用本仓库的签名（证书 SHA-256 `462902169d5a955a11cffb91c9096c807e11d4881e10d0a7f9972291218ffac7`）。之前安装过原作者版本或自行构建版本的，需要先卸载一次；之后的版本可以直接覆盖安装。
 
 ## 使用
 
@@ -160,7 +162,7 @@ $env:JAVA_HOME = '你的 JDK 21 路径'
 GitHub Actions：
 
 - `build`：普通提交和 PR 的测试、Lint 与 debug 构建，提供 `debug-apk` 下载。
-- `package`：手动运行或推送 `v*` 标签（如 `v0.6.0-preview`）时，用原签名构建 Release 并发布 APK、源码包、SHA-256 和构建信息。需要在仓库 Actions Secrets 中配置 `ANDROID_SIGNING_KEYSTORE_BASE64`、`ANDROID_SIGNING_STORE_PASSWORD`、`ANDROID_SIGNING_KEY_ALIAS`、`ANDROID_SIGNING_KEY_PASSWORD`。目前 `scripts/ci_package.py` 只允许发布到**私有**仓库，公开仓库会被拒绝。
+- `package`：手动运行或推送 `v*` 标签（如 `v0.8.6-preview`）时，用项目签名构建 Release 并发布 APK、源码包、SHA-256 和构建信息。需要在仓库 Actions Secrets 中配置 `ANDROID_SIGNING_KEYSTORE_BASE64`、`ANDROID_SIGNING_STORE_PASSWORD`、`ANDROID_SIGNING_KEY_ALIAS`、`ANDROID_SIGNING_KEY_PASSWORD`；`scripts/ci_package.py` 会核对证书指纹，不是项目证书的 APK 不会发布。
 - 发包版本来自 `app/build.gradle.kts` 的 `versionName` / `versionCode`；代码更新后发新版本前先递增版本号。
 
 检查宿主 APK 接口（只检查接口定义，不保证兼容；项目不分发米家或系统 APK）：
