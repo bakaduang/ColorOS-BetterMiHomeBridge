@@ -40,6 +40,9 @@ public final class BridgeModule extends XposedModule {
     private NativeDeviceSpace nativeSpace;
     private MiHomeRuntime runtime;
     private DeviceCenterHost centerHost;
+    private MiPlayController miPlayController;
+    private NativeMediaOutputBridge mediaOutputBridge;
+    private MiHomeAccountRelay accountRelay;
     private final ThreadLocal<Boolean> providerRequest = ThreadLocal.withInitial(() -> false);
 
     @Override public void onPackageLoaded(PackageLoadedParam param) {
@@ -68,6 +71,8 @@ public final class BridgeModule extends XposedModule {
             if (pkg.equals(BridgeContract.MIHOME)) {
                 try { installMiHome(loader); } catch (Throwable error) { failure("MiHome provider hook skipped", error); }
                 try { MiHomeCardRelay.install(this, loader, this::failure); } catch (Throwable error) { failure("MiHome card relay skipped", error); }
+                accountRelay = new MiHomeAccountRelay();
+                try { accountRelay.install(this, loader, this::failure); } catch (Throwable error) { failure("MiHome account relay skipped", error); }
             }
             else {
                 try { captureControls(loader); } catch (Throwable error) { failure("Controls component not available", error); }
@@ -78,6 +83,11 @@ public final class BridgeModule extends XposedModule {
                         this::panelTapOpensCard, this::panelMix, runtime, this::failure);
                 try { nativeSpace.install(loader); }
                 catch (Throwable error) { failure("Native Device Space is not compatible", error); }
+                miPlayController = new MiPlayController(this::miPlayEnabled, this::miPlaySameAccount, this::failure);
+                runtime.addListener(this::syncMiPlayDidsFromSession);
+                mediaOutputBridge = new NativeMediaOutputBridge(this, this::miPlayEnabled, miPlayController, this::failure);
+                try { mediaOutputBridge.install(loader); }
+                catch (Throwable error) { failure("Native Media Output switcher is not compatible", error); }
             }
             Method onCreate = Application.class.getDeclaredMethod("onCreate");
             hook(onCreate).intercept(chain -> {
@@ -119,6 +129,22 @@ public final class BridgeModule extends XposedModule {
             return state.enabled();
         }
         catch (RuntimeException e) { return false; }
+    }
+    private boolean miPlayEnabled() {
+        try {
+            return enabled() && preferences != null && preferences.getBoolean(BridgeContract.MIPLAY_ENABLED, true);
+        } catch (RuntimeException e) { return false; }
+    }
+    private boolean miPlaySameAccount() {
+        try {
+            return preferences == null || preferences.getBoolean(BridgeContract.MIPLAY_SAME_ACCOUNT, true);
+        } catch (RuntimeException e) { return true; }
+    }
+    private void syncMiPlayDidsFromSession() {
+        if (miPlayController == null || runtime == null) return;
+        java.util.ArrayList<String> ids = new java.util.ArrayList<>();
+        for (MiHomeSession.Entry entry : runtime.session.entries()) ids.add(entry.id());
+        if (!ids.isEmpty()) miPlayController.updateKnownDidsFromControlIds(ids);
     }
 
     private void installMiHome(ClassLoader loader) throws ReflectiveOperationException {
@@ -214,9 +240,16 @@ public final class BridgeModule extends XposedModule {
 
     private void attach(Application app, String pkg) {
         if (!registered.compareAndSet(false, true)) return;
+        if (pkg.equals(BridgeContract.MIHOME) && accountRelay != null) {
+            accountRelay.attach(app);
+        }
         if (pkg.equals(BridgeContract.SYSTEMUI)) {
             centerHost = new DeviceCenterHost(runtime, this::failure);
             centerHost.register(app);
+            if (miPlayController != null) {
+                miPlayController.attach(app);
+                registerMiPlayAccountReceiver(app);
+            }
         }
         app.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
@@ -307,6 +340,10 @@ public final class BridgeModule extends XposedModule {
         NativeControlsTile tile = available && tilesInteractor.get() != null ? nativeTile() : null;
         if (BridgeContract.SYNC.equals(op)) {
             if (runtime != null) runtime.settingsChanged();
+            if (miPlayController != null) miPlayController.settingsChanged();
+        } else if (BridgeContract.MIPLAY_SCAN.equals(op)) {
+            if (miPlayController == null || !miPlayEnabled()) throw new IllegalStateException("请先启用米家桥接与小米妙播");
+            miPlayController.triggerScanNow();
         } else if (BridgeContract.RECONNECT.equals(op)) {
             if (runtime == null || !runtime.enabled()) throw new IllegalStateException("请先启用米家桥接");
             runtime.centerVisible("settings-probe", true); runtime.session.retry();
@@ -332,6 +369,10 @@ public final class BridgeModule extends XposedModule {
         } else if (BridgeContract.RESTORE.equals(op)) {
             if (enabled()) throw new IllegalStateException("请先关闭模块开关，再恢复。");
             if (runtime != null) runtime.settingsChanged();
+            if (miPlayController != null) {
+                miPlayController.settingsChanged();
+                miPlayController.clearAccountCache();
+            }
             if (backup.getBoolean("native_tile_added", false)) {
                 if (tile == null) throw new IllegalStateException("原生快捷开关接口尚未就绪。");
                 tile.remove();
@@ -361,6 +402,28 @@ public final class BridgeModule extends XposedModule {
         if (nativeSpace != null) nativeSpace.status(result);
         if (runtime != null) runtime.status(result);
         if (centerHost != null) centerHost.status(result);
+        if (mediaOutputBridge != null) mediaOutputBridge.status(result);
+        if (miPlayController != null) miPlayController.status(result);
+    }
+
+    private void registerMiPlayAccountReceiver(Application app) {
+        app.registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (!BridgeContract.MIPLAY_ACCOUNT_ACTION.equals(intent.getAction()) || miPlayController == null) return;
+                try {
+                    int senderUid = getSentFromUid();
+                    int miHomeUid = context.getPackageManager().getPackageUid(
+                            BridgeContract.MIHOME, PackageManager.PackageInfoFlags.of(0));
+                    if (senderUid != miHomeUid || !BridgeContract.MIHOME.equals(getSentFromPackage())) return;
+                    String accountId = intent.getStringExtra("account_id");
+                    java.util.ArrayList<String> dids = intent.getStringArrayListExtra("dids");
+                    miPlayController.updateAccountInfo(accountId, dids);
+                } catch (Exception error) {
+                    failure("MiPlay account relay check failed", error);
+                }
+            }
+        }, new IntentFilter(BridgeContract.MIPLAY_ACCOUNT_ACTION), null,
+                new Handler(Looper.getMainLooper()), Context.RECEIVER_EXPORTED);
     }
 
     private NativeControlsTile nativeTile() throws ReflectiveOperationException {

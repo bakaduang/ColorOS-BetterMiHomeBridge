@@ -116,6 +116,14 @@ TARGETS = {
             r"onCreateViewByDeviceInfo\(Lcom/miui/circulate/device/api/DeviceInfo;I\)V",
             r"hideCard\(IZZ\)V", r"startPlugin\(Ljava/lang/String;I\)V", r"[^(<]+\(ILandroid/content/Intent;\)V",
         ],
+        # Non-secret Home ownerUid / device DIDs for MiPlay same-account speaker matching.
+        "Lcom/xiaomi/smarthome/homeroom/model/Home;": [
+            r"<init>\(Landroid/os/Parcel;\)V",
+            r"parse\(Lorg/json/JSONObject;\)Lcom/xiaomi/smarthome/homeroom/model/Home;",
+            r"isOwner\(\)Z",
+            r"getOwnerUid\(\)J",
+            r"getAllDids\(\)Ljava/util/List;",
+        ],
     },
     "systemui": {
         "Lcom/android/systemui/controls/dagger/ControlsComponent;": [
@@ -180,6 +188,40 @@ TARGETS = {
             r"bindDeviceIcon\(Lcom/oplus/deviceplugin/sdk/ui/view/progressbar/BatteryCircularProgressLayout;Lcom/oplus/deviceplugin/sdk/entity/PanelDevice;Z\)V",
             r"bindDeviceIconBlurDisable\(Lcom/oplus/deviceplugin/sdk/ui/view/progressbar/BatteryCircularProgressLayout;Lcom/oplus/deviceplugin/sdk/entity/PanelDevice;Z\)V",
             r"bindDeviceIconGlobalTheme\(Lcom/oplus/deviceplugin/sdk/ui/view/progressbar/BatteryCircularProgressLayout;Lcom/oplus/deviceplugin/sdk/entity/PanelDevice;Z\)V",
+        ],
+        # MiPlay (小米妙播) playback-device switching hooks in ColorOS SystemUI media output switcher.
+        "Lcom/android/settingslib/media/LocalMediaManager;": [
+            r"<init>\(Landroid/content/Context;Lcom/android/settingslib/bluetooth/LocalBluetoothManager;Lcom/android/settingslib/media/InfoMediaManager;Ljava/lang/String;\)V",
+            r"registerCallback\(Lcom/android/settingslib/media/LocalMediaManager\$DeviceCallback;\)V",
+            r"unregisterCallback\(Lcom/android/settingslib/media/LocalMediaManager\$DeviceCallback;\)V",
+            r"connectDevice\(Lcom/android/settingslib/media/MediaDevice;Landroid/media/RoutingChangeInfo;\)Z",
+            r"adjustDeviceVolume\(Lcom/android/settingslib/media/MediaDevice;I\)V",
+            r"getCurrentConnectedDevice\(\)Lcom/android/settingslib/media/MediaDevice;",
+            r"dispatchDeviceListUpdate\(\)V",
+            r"dispatchSelectedDeviceStateChanged\(Lcom/android/settingslib/media/MediaDevice;\)V",
+            r"dispatchOnRequestFailed\(I\)V",
+            r"updateCurrentConnectedDevice\(\)Lcom/android/settingslib/media/MediaDevice;",
+        ],
+        "Lcom/android/settingslib/media/MediaDevice;": [
+            r"<init>\(Landroid/content/Context;Landroid/media/MediaRoute2Info;Lcom/android/settingslib/media/DynamicRouteAttributes;Landroid/media/RouteListingPreference\$Item;\)V",
+            r"getId\(\)Ljava/lang/String;",
+            r"getName\(\)Ljava/lang/String;",
+            r"isSelected\(\)Z",
+            r"getState\(\)I",
+        ],
+        "Lcom/android/settingslib/media/InfoMediaDevice;": [
+            r"getId\(\)Ljava/lang/String;",
+            r"getName\(\)Ljava/lang/String;",
+            r"getDrawableResIdByType\(\)I",
+        ],
+        "Lcom/android/settingslib/media/DynamicRouteAttributes;": [
+            r"<init>\(ZZZZ\)V",
+        ],
+        "Lcom/android/settingslib/media/InfoMediaManager;": [
+            r"getCurrentConnectedDevice\(\)Lcom/android/settingslib/media/MediaDevice;",
+        ],
+        "Lcom/oplus/systemui/media/OplusMediaDeviceManagerExImpl;": [
+            r"getPhoneName\(Lcom/android/settingslib/media/MediaDevice;Landroid/media/session/MediaController;Landroid/media/RoutingSessionInfo;\)Ljava/lang/String;",
         ],
     },
 }

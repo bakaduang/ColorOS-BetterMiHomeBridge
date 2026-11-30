@@ -38,5 +38,11 @@ final class BridgeContract {
     static final String PANEL_MIX = "panel_mix";
     static final String STATUS = "status", ADD = "add", OPEN = "open", RESTORE = "restore";
     static final String SYNC = "sync";
+    /** MiPlay (小米妙播) playback switching in ColorOS SystemUI media output switcher. */
+    static final String MIPLAY_ENABLED = "miplay_enabled";
+    static final String MIPLAY_SAME_ACCOUNT = "miplay_same_account";
+    static final String MIPLAY_SCAN = "miplay_scan";
+    /** MiHome -> SystemUI broadcast relaying non-secret Home ownerUid and device DIDs. */
+    static final String MIPLAY_ACCOUNT_ACTION = MODULE + ".MIPLAY_ACCOUNT";
     private BridgeContract() {}
 }

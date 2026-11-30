@@ -9,11 +9,14 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.ResultReceiver;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -33,12 +36,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView frameworkState, providerState, systemState, nativeState, centerState, connectionState, message;
-    private Switch enabledSwitch, placementSwitch, panelCardSwitch;
+    private TextView frameworkState, providerState, systemState, nativeState, centerState, connectionState, miPlayState, message;
+    private Switch enabledSwitch, placementSwitch, panelCardSwitch, miPlaySwitch, miPlayAccountSwitch;
     private Spinner tapChoice, panelMixChoice;
     private static final String[] PANEL_MIX_VALUES = {DeviceSpacePolicy.PANEL_MIHOME_FIRST, DeviceSpacePolicy.PANEL_NATIVE_FIRST,
             DeviceSpacePolicy.PANEL_ALTERNATE, DeviceSpacePolicy.PANEL_NATIVE_ONLY};
     private boolean bindingSwitch;
+    /**
+     * Spinner positions last loaded from the saved settings, or -1 before the first load.
+     * Spinner reports a selection on its first layout and again after every setSelection(),
+     * always asynchronously, so the bindingSwitch guard alone cannot tell those apart from a
+     * user pick. Only a position that differs from the loaded one is saved.
+     */
+    private int boundPanelMix = -1, boundTap = -1;
     private boolean openingManagement, resumed;
     private long managementDeadline;
     private final Runnable managementLaunch = this::openPendingManagement;
@@ -85,6 +95,8 @@ public final class MainActivity extends Activity {
         divider(status);
         connectionState = value(status, "设备服务", "正在检查");
         divider(status);
+        miPlayState = value(status, "小米妙播", "正在检查");
+        divider(status);
         enabledSwitch = switchRow(status, "启用米家桥接", "关闭后立即移除注入的卡片，并释放米家的订阅。");
         enabledSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (!bindingSwitch && !saveEnabled(checked)) refresh();
@@ -110,7 +122,9 @@ public final class MainActivity extends Activity {
         panelMixChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onNothingSelected(AdapterView<?> parent) { }
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                if (!bindingSwitch) saveChoice(BridgeContract.PANEL_MIX, PANEL_MIX_VALUES[position], DeviceSpacePolicy.PANEL_MIHOME_FIRST);
+                if (bindingSwitch || boundPanelMix < 0 || position == boundPanelMix) return;
+                if (saveChoice(BridgeContract.PANEL_MIX, PANEL_MIX_VALUES[position], DeviceSpacePolicy.PANEL_MIHOME_FIRST))
+                    boundPanelMix = position;
             }
         });
         divider(placement);
@@ -125,14 +139,45 @@ public final class MainActivity extends Activity {
         tapOptions.addView(tapChoice, new LinearLayout.LayoutParams(-1, -2)); placement.addView(tapOptions);
         tapChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onNothingSelected(AdapterView<?> parent) { }
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) { if (!bindingSwitch) saveTapChoice(position); }
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (bindingSwitch || boundTap < 0 || position == boundTap) return;
+                if (saveTapChoice(position)) boundTap = position;
+            }
         });
+        // Until refresh() has loaded the saved values, a pick could not be told apart from
+        // the spinner's own startup callback; refresh() enables both once they are loaded.
+        panelMixChoice.setEnabled(false);
+        tapChoice.setEnabled(false);
         divider(placement);
         panelCardSwitch = switchRow(placement, "控制中心小卡片：点击打开米家卡片",
                 "关闭时点击开关、长按打开米家卡片；开启时点击打开米家卡片、长按打开米家详情。场景始终点击执行，锁屏时需先解锁。");
         panelCardSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (!bindingSwitch) saveOption(BridgeContract.PANEL_CARD, checked ? BridgeContract.PANEL_CARD_TAP : BridgeContract.PANEL_CARD_LONG, panelCardSwitch, checked);
         });
+
+        heading(body, "小米妙播（音乐播放设备）");
+        LinearLayout miplayCard = card(body);
+        miPlaySwitch = switchRow(miplayCard, "在音乐卡片输出列表显示小爱音箱",
+                "下拉状态栏点击音乐卡片右上角切换设备，可直接将手机媒体音频无缝投射到局域网小爱音箱。");
+        miPlaySwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (!bindingSwitch) saveBooleanOption(BridgeContract.MIPLAY_ENABLED, checked, miPlaySwitch);
+        });
+        divider(miplayCard);
+        miPlayAccountSwitch = switchRow(miplayCard, "仅显示同账号小爱音箱",
+                "按米家账号 ID / 设备列表过滤局域网音箱，避免误显他人音箱。首次使用请先打开一次米家同步账号信息。");
+        miPlayAccountSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (!bindingSwitch) saveBooleanOption(BridgeContract.MIPLAY_SAME_ACCOUNT, checked, miPlayAccountSwitch);
+        });
+        divider(miplayCard);
+        action(miplayCard, "授予本地网络与通知权限（仅需一次）", "用于后台静默发现并连接局域网小爱音箱，授权后切换播放设备不再弹窗。", this::requestLocalNetworkPermission);
+        divider(miplayCard);
+        action(miplayCard, "允许后台持续投射（耗电管理）", "防止 ColorOS 约 6 秒后冻结音频投射：先忽略电池优化，再在应用详情「耗电管理」中开启「完全允许后台行为」。", this::requestBatteryOptimizationExemption);
+        divider(miplayCard);
+        action(miplayCard, "扫描局域网小爱音箱", "立即向局域网发送一次发现广播并刷新音箱状态。", () ->
+                request(BridgeContract.SYSTEMUI, BridgeContract.MIPLAY_SCAN, (ok, data) -> {
+                    showMessage(ok ? "正在扫描局域网内的小爱音箱…" : data.getString("message"));
+                    handler.postDelayed(this::refresh, 2000);
+                }));
 
         heading(body, "首次连接");
         LinearLayout setup = card(body);
@@ -203,25 +248,32 @@ public final class MainActivity extends Activity {
         try {
             if (service == null) {
                 frameworkState.setText("LSPosed · 尚未连接，请先启用模块");
-                enabledSwitch.setEnabled(false); placementSwitch.setEnabled(false); panelCardSwitch.setEnabled(false); tapChoice.setEnabled(false); panelMixChoice.setEnabled(false);
+                enabledSwitch.setEnabled(false); placementSwitch.setEnabled(false); panelCardSwitch.setEnabled(false);
+                miPlaySwitch.setEnabled(false); miPlayAccountSwitch.setEnabled(false); tapChoice.setEnabled(false); panelMixChoice.setEnabled(false);
             } else {
                 List<String> scope = service.getScope();
                 boolean complete = scope.contains(BridgeContract.MIHOME) && scope.contains(BridgeContract.SYSTEMUI)
                         && scope.contains(BridgeContract.MYDEVICES);
                 frameworkState.setText(service.getFrameworkName() + " · " + (complete ? "作用域已配置" : "请勾选米家、系统界面和设备空间"));
-                enabledSwitch.setEnabled(true); placementSwitch.setEnabled(true); panelCardSwitch.setEnabled(true); tapChoice.setEnabled(true); panelMixChoice.setEnabled(true);
+                enabledSwitch.setEnabled(true); placementSwitch.setEnabled(true); panelCardSwitch.setEnabled(true);
+                miPlaySwitch.setEnabled(true); miPlayAccountSwitch.setEnabled(true); tapChoice.setEnabled(true); panelMixChoice.setEnabled(true);
                 var displayPrefs = service.getRemotePreferences(BridgeContract.PREFS);
                 placementSwitch.setChecked(BridgeContract.PREPEND.equals(displayPrefs.getString(BridgeContract.PLACEMENT, BridgeContract.APPEND)));
                 panelCardSwitch.setChecked(BridgeContract.PANEL_CARD_TAP.equals(displayPrefs.getString(BridgeContract.PANEL_CARD, BridgeContract.PANEL_CARD_LONG)));
-                panelMixChoice.setSelection(Math.max(0, java.util.Arrays.asList(PANEL_MIX_VALUES).indexOf(
-                        displayPrefs.getString(BridgeContract.PANEL_MIX, DeviceSpacePolicy.PANEL_MIHOME_FIRST))));
+                miPlaySwitch.setChecked(displayPrefs.getBoolean(BridgeContract.MIPLAY_ENABLED, true));
+                miPlayAccountSwitch.setChecked(displayPrefs.getBoolean(BridgeContract.MIPLAY_SAME_ACCOUNT, true));
+                boundPanelMix = Math.max(0, java.util.Arrays.asList(PANEL_MIX_VALUES).indexOf(
+                        displayPrefs.getString(BridgeContract.PANEL_MIX, DeviceSpacePolicy.PANEL_MIHOME_FIRST)));
+                panelMixChoice.setSelection(boundPanelMix);
                 String tap = displayPrefs.getString(BridgeContract.TAP, BridgeContract.TAP_QUICK);
-                tapChoice.setSelection(BridgeContract.TAP_TOGGLE.equals(tap) ? 1 : BridgeContract.TAP_DETAILS.equals(tap) ? 2 : 0);
+                boundTap = BridgeContract.TAP_TOGGLE.equals(tap) ? 1 : BridgeContract.TAP_DETAILS.equals(tap) ? 2 : 0;
+                tapChoice.setSelection(boundTap);
                 enabledSwitch.setChecked(service.getRemotePreferences(BridgeContract.PREFS).getBoolean(BridgeContract.ENABLED, true));
             }
         } catch (RuntimeException e) {
             frameworkState.setText("LSPosed · 连接暂不可用");
-            enabledSwitch.setEnabled(false); placementSwitch.setEnabled(false); panelCardSwitch.setEnabled(false); tapChoice.setEnabled(false); panelMixChoice.setEnabled(false);
+            enabledSwitch.setEnabled(false); placementSwitch.setEnabled(false); panelCardSwitch.setEnabled(false);
+            miPlaySwitch.setEnabled(false); miPlayAccountSwitch.setEnabled(false); tapChoice.setEnabled(false); panelMixChoice.setEnabled(false);
         } finally { bindingSwitch = false; }
         try {
             var pm = getPackageManager();
@@ -246,6 +298,7 @@ public final class MainActivity extends Activity {
                     : !BuildConfig.VERSION_NAME.equals(data.getString("center_build")) ? "设备中心 · 仍在运行旧版模块，请重启手机"
                     : data.getInt("center_clients") > 0 ? "设备中心 · 已连接，显示 " + data.getInt("center_rendered") + " 台米家设备" : "设备中心 · 适配就绪");
             connectionState.setText(!ok ? "米家连接 · 等待连接" : connectionText(data));
+            miPlayState.setText(!ok ? "小米妙播 · 等待连接" : miPlayText(data));
         });
     }
     @Override protected void onNewIntent(Intent intent) {
@@ -277,6 +330,73 @@ public final class MainActivity extends Activity {
             case "paused" -> "按需连接 · " + age(data.getLong("last_update"));
             default -> "等待打开设备列表";
         };
+    }
+
+    private String miPlayText(Bundle data) {
+        if (!data.getBoolean("miplay_hook")) return "小米妙播 · 媒体切换接口不匹配";
+        if (!enabledSwitch.isChecked() || !data.getBoolean("miplay_enabled", true)) return "小米妙播 · 已关闭";
+        if (checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED) {
+            return "小米妙播 · 请先授予本地网络权限";
+        }
+        String state = data.getString("miplay_state", "idle");
+        String activeName = data.getString("miplay_active_name", "");
+        if ("connected".equals(state) && !activeName.isEmpty()) return "小米妙播 · 正在投射至 " + activeName;
+        if ("connecting".equals(state) && !activeName.isEmpty()) return "小米妙播 · 正在连接 " + activeName;
+        int visible = data.getInt("miplay_visible", 0);
+        int discovered = data.getInt("miplay_discovered", 0);
+        if (visible > 0) return "小米妙播 · 已发现 " + visible + " 台可用音箱";
+        if (data.getBoolean("miplay_same_account", true) && !data.getBoolean("miplay_account_ready", false)) {
+            return discovered > 0 ? "小米妙播 · 发现 " + discovered + " 台，请打开米家同步账号" : "小米妙播 · 等待米家同步账号";
+        }
+        return "小米妙播 · 已就绪，展开音乐输出列表自动发现";
+    }
+
+    private void requestLocalNetworkPermission() {
+        java.util.ArrayList<String> needed = new java.util.ArrayList<>();
+        if (checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED) {
+            needed.add("android.permission.ACCESS_LOCAL_NETWORK");
+        }
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(android.Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (needed.isEmpty()) {
+            showMessage("已授予本地网络与通知权限，正在刷新局域网音箱…");
+            request(BridgeContract.SYSTEMUI, BridgeContract.MIPLAY_SCAN, (ok, data) -> handler.postDelayed(this::refresh, 2000));
+            return;
+        }
+        requestPermissions(needed.toArray(new String[0]), 1001);
+    }
+
+    private void requestBatteryOptimizationExemption() {
+        PowerManager pm = getSystemService(PowerManager.class);
+        if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+                showMessage("授权忽略电池优化后，请再次点击本项进入应用详情「耗电管理」开启「完全允许后台行为」。");
+                return;
+            } catch (RuntimeException ignored) {
+            }
+        }
+        try {
+            Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(details);
+            showMessage("请在「耗电管理」中开启「完全允许后台行为」，防止 ColorOS 冻结音频投射。");
+        } catch (RuntimeException error) {
+            showMessage("请在系统设置 → 应用管理 → 米家桥接 → 耗电管理中开启「完全允许后台行为」。");
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 1001) {
+            boolean localNet = checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED;
+            showMessage(localNet ? "权限已更新，正在扫描局域网小爱音箱…" : "未授予本地网络权限，无法发现局域网小爱音箱。");
+            if (localNet) request(BridgeContract.SYSTEMUI, BridgeContract.MIPLAY_SCAN, (ok, data) -> handler.postDelayed(this::refresh, 2000));
+            else refresh();
+        }
     }
 
     private String age(long time) { return time <= 0 ? "暂未收到状态" : "上次更新 " + Math.max(0, (SystemClock.elapsedRealtime() - time) / 1000) + " 秒前"; }
@@ -314,10 +434,12 @@ public final class MainActivity extends Activity {
             if (!ok) { showResult(data); return; }
             String text = "模块版本：" + BuildConfig.VERSION_NAME + "\n系统界面加载：" + data.getString("build", "未知")
                     + "\n设备中心加载：" + data.getString("center_build", "尚未启动") + "\n" + connectionText(data)
+                    + "\n" + miPlayText(data) + "（局域网 " + data.getInt("miplay_discovered") + " / 可用 " + data.getInt("miplay_visible") + "）"
                     + "\n已选设备：" + data.getInt("selected_devices") + "，当前收到状态：" + data.getInt("fresh_devices")
                     + "\n状态推送：" + data.getLong("center_pushes") + " 次，心跳：" + data.getLong("center_heartbeats") + " 次"
                     + "\n图片编码：" + data.getLong("icon_encodes") + " 次，传输：" + data.getLong("icon_bytes_sent") / 1024 + " KiB";
             if (!data.getString("connection_error", "").isBlank()) text += "\n连接提示：" + data.getString("connection_error");
+            if (!data.getString("miplay_error", "").isBlank()) text += "\n妙播提示：" + data.getString("miplay_error");
             if (!data.getString("center_error", "").isBlank()) text += "\n设备中心适配：" + data.getString("center_error");
             new AlertDialog.Builder(this).setTitle("连接详情").setMessage(text).setPositiveButton("关闭", null).show();
         });
@@ -355,28 +477,23 @@ public final class MainActivity extends Activity {
             return true;
         } catch (RuntimeException e) { showMessage(e.getMessage()); return false; }
     }
-    private void saveTapChoice(int position) {
-        try {
-            var service = BridgeApplication.framework; if (service == null) return;
-            var prefs = service.getRemotePreferences(BridgeContract.PREFS);
-            String value = position == 1 ? BridgeContract.TAP_TOGGLE : position == 2 ? BridgeContract.TAP_DETAILS : BridgeContract.TAP_QUICK;
-            if (value.equals(prefs.getString(BridgeContract.TAP, BridgeContract.TAP_QUICK))) return;
-            if (!prefs.edit().putString(BridgeContract.TAP, value).putLong(BridgeContract.REVISION, Math.addExact(prefs.getLong(BridgeContract.REVISION, 0), 1)).commit())
-                throw new IllegalStateException("设置保存失败，请重试");
-            request(BridgeContract.SYSTEMUI, BridgeContract.SYNC, (ok, data) -> { if (!ok) showResult(data); });
-        } catch (RuntimeException error) { showMessage(error.getMessage()); refresh(); }
+    private boolean saveTapChoice(int position) {
+        String value = position == 1 ? BridgeContract.TAP_TOGGLE : position == 2 ? BridgeContract.TAP_DETAILS : BridgeContract.TAP_QUICK;
+        return saveChoice(BridgeContract.TAP, value, BridgeContract.TAP_QUICK);
     }
 
-    /** Persists a drop-down option and asks SystemUI to re-publish with it. */
-    private void saveChoice(String key, String value, String fallback) {
+    /** Persists a drop-down option and asks SystemUI to re-publish with it. Returns whether the value is now saved. */
+    private boolean saveChoice(String key, String value, String fallback) {
         try {
-            var service = BridgeApplication.framework; if (service == null) return;
+            var service = BridgeApplication.framework;
+            if (service == null) throw new IllegalStateException("请先在 LSPosed 中启用本模块。");
             var prefs = service.getRemotePreferences(BridgeContract.PREFS);
-            if (value.equals(prefs.getString(key, fallback))) return;
+            if (value.equals(prefs.getString(key, fallback))) return true;
             if (!prefs.edit().putString(key, value).putLong(BridgeContract.REVISION, Math.addExact(prefs.getLong(BridgeContract.REVISION, 0), 1)).commit())
                 throw new IllegalStateException("设置保存失败，请重试");
             request(BridgeContract.SYSTEMUI, BridgeContract.SYNC, (ok, data) -> { if (!ok) showResult(data); });
-        } catch (RuntimeException error) { showMessage(error.getMessage()); refresh(); }
+            return true;
+        } catch (RuntimeException error) { showMessage(error.getMessage()); refresh(); return false; }
     }
 
     private void savePlacement(boolean prepend) {
@@ -399,6 +516,24 @@ public final class MainActivity extends Activity {
             showMessage(e.getMessage());
             bindingSwitch = true;
             control.setChecked(!shown);
+            bindingSwitch = false;
+        }
+    }
+    private void saveBooleanOption(String key, boolean value, Switch control) {
+        try {
+            var service = BridgeApplication.framework;
+            if (service == null) throw new IllegalStateException("请先在 LSPosed 中启用本模块。");
+            SharedPreferences prefs = service.getRemotePreferences(BridgeContract.PREFS);
+            if (!prefs.edit().putBoolean(key, value).putLong(BridgeContract.REVISION, Math.addExact(prefs.getLong(BridgeContract.REVISION, 0), 1)).commit())
+                throw new IllegalStateException("设置保存失败，请重试。");
+            request(BridgeContract.SYSTEMUI, BridgeContract.SYNC, (ok, data) -> {
+                if (!ok) showResult(data);
+                refresh();
+            });
+        } catch (RuntimeException e) {
+            showMessage(e.getMessage());
+            bindingSwitch = true;
+            control.setChecked(!value);
             bindingSwitch = false;
         }
     }

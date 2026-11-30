@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.coloros.mihomebridge"
         minSdk = 37
         targetSdk = 37
-        versionCode = 12
-        versionName = "0.6.0-preview"
+        versionCode = 21
+        versionName = "0.8.6-preview"
         testInstrumentationRunner = "io.github.coloros.mihomebridge.BridgeSmokeInstrumentation"
     }
     signingConfigs {
